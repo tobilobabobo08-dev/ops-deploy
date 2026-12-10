@@ -1,0 +1,71 @@
+name: Deploy to EC2
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Prepare deployment directory
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes \
+            "$EC2_USER@$EC2_HOST" \
+            'mkdir -p "$HOME/biodata"'
+
+      - name: Upload application
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          rsync -az --delete \
+            --exclude='/.env' \
+            --exclude='/.git/' \
+            --exclude='**/.venv/' \
+            --exclude='**/__pycache__/' \
+            --exclude='**/.pytest_cache/' \
+            --exclude='**/.mypy_cache/' \
+            --exclude='**/.ruff_cache/' \
+            --exclude='**/node_modules/' \
+            --exclude='**/.next/' \
+            -e 'ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes' \
+            dockerts/ "$EC2_USER@$EC2_HOST:biodata/"
+
+      - name: Build and start services
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes \
+            "$EC2_USER@$EC2_HOST" \
+            'set -eu
+             cd "$HOME/biodata"
+             test -f .env || {
+               echo "Missing ~/biodata/.env; create it from .env.example first." >&2
+               exit 1
+             }
+             docker compose up -d --build --remove-orphans --wait --wait-timeout 180'
